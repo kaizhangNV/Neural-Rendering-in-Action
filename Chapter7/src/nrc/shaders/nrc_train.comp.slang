@@ -8,7 +8,7 @@
 //     So we provide the gradient w.r.t. the MLP's *output* (pred), and
 //     autodiff cascades the chain rule through the linear output, ReLUs,
 //     and LinearOps.
-//  3. Call nrcTrainBackward(upstreamGrad = dL/d(pred)) to atomically
+//  3. Call nrc::trainBackward(upstreamGradient = dL/d(pred)) to atomically
 //     accumulate derivatives into g_gradients.
 //
 // Descriptor set 0:
@@ -18,11 +18,11 @@
 //   binding 3 : ByteAddressBuffer                  g_primaryWeights
 //   binding 4 : RWByteAddressBuffer                g_gradients
 
-#include "nrc_common.h.slang"
-#include "nrc_features.slang"
-#include "nrc_mlp_rtxns.slang"  // training facade (training + inference)
+import nrc.types;
+import nrc.network;
+import nrc.network.training;
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<TrainingRecord> g_trainingRecords;
+[[vk::binding(0, 0)]] RWStructuredBuffer<nrc::TrainingRecord> g_trainingRecords;
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint>           g_trainingCount;
 [[vk::binding(2, 0)]] RWStructuredBuffer<float4>         g_trainingTargets;
 [[vk::binding(3, 0)]] ByteAddressBuffer                  g_primaryWeights;
@@ -36,8 +36,8 @@
 // the modulo wraps and the 4 steps will partially overlap — acceptable per
 // spec §3.
 struct Pc {
-    uint matrixOffset[kNrcHiddenLayers + 1];
-    uint biasOffset  [kNrcHiddenLayers + 1];
+    uint matrixOffset[nrc::kNetworkLayerCount];
+    uint biasOffset  [nrc::kNetworkLayerCount];
     uint maxRecords;     // buffer capacity (== trainingRecordsPerFrame == 65536)
     float lossScale;     // scales gradient (acts like inverse learning rate)
     uint stepIdx;        // 0..adamStepsPerFrame-1
@@ -63,22 +63,20 @@ void main(uint3 tid : SV_DispatchThreadID) {
     uint shuffled = ((tid.x + pc.stepIdx * kNrcRecordsPerBatch) * kNrcLcgMultiplier) % nRec;
     if (shuffled >= pc.maxRecords) return;  // buffer-capacity guard
 
-    TrainingRecord r = g_trainingRecords[shuffled];
-    if ((r.flags & 0x1u) == 0u) return;
+    nrc::TrainingRecord r = g_trainingRecords[shuffled];
+    if (!r.isValid()) return;
     uint idx = shuffled;  // for trainingTargets indexing below
 
     float4 target4 = g_trainingTargets[idx];
     if (target4.w == 0.0) return;  // record had no valid target
 
-    float3 target = target4.xyz;
-    MlpFeatures f = packFromTrainingStart(r);
+    nrc::TrainingSample sample = nrc::makeTrainingSample(
+        r.getStartFeatures(), target4.xyz);
 
     // Forward pass with primary weights.
-    var predCv = nrcTrainForward(
+    float3 pred = nrc::trainForward(
         g_primaryWeights, g_gradients,
-        pc.matrixOffset, pc.biasOffset, f);
-
-    float3 pred = float3(float(predCv[0]), float(predCv[1]), float(predCv[2]));
+        pc.matrixOffset, pc.biasOffset, sample.features);
 
     // relative-L2 with shared luminance normalizer (paper eq. 5).
     // Paper: L = ||pred - target||^2 / (sg(Y(pred))^2 + eps)
@@ -94,7 +92,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 predNonNegative = max(pred, float3(0));
     float Ypred = dot(float3(0.299, 0.587, 0.114), predNonNegative);
     float denom = Ypred * Ypred + kEps;
-    float3 dLdPred = 2.0 * (pred - target) / denom;
+    float3 dLdPred = 2.0 * (pred - sample.target) / denom;
 
     // Apply loss scale (a common NRC technique — scaling the gradient stably
     // across fp16 dynamic range).
@@ -103,13 +101,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // Clamp gradient to prevent divergence.
     dLdPred = clamp(dLdPred, -1e3, 1e3);
 
-    // Upstream gradient in CoopVec form.
-    var upstream = CoopVec<float16_t, kNrcOutputNeurons>(float16_t(0));
-    upstream[0] = float16_t(dLdPred.x);
-    upstream[1] = float16_t(dLdPred.y);
-    upstream[2] = float16_t(dLdPred.z);
-
-    nrcTrainBackward(
+    nrc::trainBackward(
         g_primaryWeights, g_gradients,
-        pc.matrixOffset, pc.biasOffset, f, upstream);
+        pc.matrixOffset, pc.biasOffset, sample.features, dLdPred);
 }

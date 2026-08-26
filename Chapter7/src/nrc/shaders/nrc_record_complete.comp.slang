@@ -24,18 +24,17 @@
 //   binding 2 : ByteAddressBuffer                  g_inferenceWeights
 //   binding 3 : RWStructuredBuffer<float4>         g_trainingTargets  (float3 + pad)
 
-#include "nrc_common.h.slang"
-#include "nrc_features.slang"
-#include "nrc_mlp_rtxns_inference.slang"
+import nrc.types;
+import nrc.network;
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<TrainingRecord> g_trainingRecords;
+[[vk::binding(0, 0)]] RWStructuredBuffer<nrc::TrainingRecord> g_trainingRecords;
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint>           g_trainingCount;
 [[vk::binding(2, 0)]] ByteAddressBuffer                  g_inferenceWeights;
 [[vk::binding(3, 0)]] RWStructuredBuffer<float4>         g_trainingTargets;
 
 struct Pc {
-    uint matrixOffset[NRC_HIDDEN_LAYERS + 1];
-    uint biasOffset  [NRC_HIDDEN_LAYERS + 1];
+    uint matrixOffset[nrc::kNetworkLayerCount];
+    uint biasOffset  [nrc::kNetworkLayerCount];
     uint maxRecords;
     uint _pad0;
     uint _pad1;
@@ -50,26 +49,26 @@ void main(uint3 tid : SV_DispatchThreadID) {
     uint nRec = g_trainingCount[0];
     if (idx >= nRec || idx >= pc.maxRecords) return;
 
-    TrainingRecord r = g_trainingRecords[idx];
-    if ((r.flags & 0x1u) == 0u) {
+    nrc::TrainingRecord r = g_trainingRecords[idx];
+    if (!r.isValid()) {
         g_trainingTargets[idx] = float4(0, 0, 0, 0);
         return;
     }
 
     // §4 γ=1/16 unbiased-RR flag. Set once per training path in ray-gen
-    // (nrcIsUnbiasedRRPath) and stamped into every record's flags bit 1 by
+    // (nrc::isUnbiasedRrPath) and stamped into every record's flags bit 1 by
     // nrcEmitTrainingStack. When set, the target drops the MLP-tail term
     // and uses suffixDirect alone — this is unbiased because our training
     // paths already run to natural RR end, so suffixDirect IS the full
     // path-traced radiance from v_i onward. Injects unbiased signal into
     // the otherwise self-referential training (paper §3.2).
-    bool isUnbiasedRR = (r.flags & 0x2u) != 0u;
+    bool isUnbiasedRR = r.isUnbiasedRr();
     // We only asks the MLP for a tail when the suffix did not already
     // terminate on a light/environment. If the sampled suffix ended by
     // environment hit, unlit surface, absorption, or RR kill, suffixDirect is
     // already the complete sampled continuation and adding an MLP tail would
     // double-count/brighten the target.
-    bool suffixTerminated = (r.flags & 0x100u) != 0u;
+    bool suffixTerminated = r.isSuffixTerminated();
 
     float3 target;
     if (isUnbiasedRR || suffixTerminated) {
@@ -82,8 +81,9 @@ void main(uint3 tid : SV_DispatchThreadID) {
         // had exactly one push before termination) v_i == v_last; the MLP
         // tail then evaluates at v_i itself and contributes only a weak
         // self-reference term — acceptable.
-        MlpFeatures fEnd = packFromTrainingEnd(r);
-        float3 mlpTailOut = nrcInference(g_inferenceWeights, pc.matrixOffset, pc.biasOffset, fEnd);
+        nrc::NrcVertexFeatures endFeatures = r.getEndFeatures();
+        float3 mlpTailOut = nrc::infer(
+            g_inferenceWeights, pc.matrixOffset, pc.biasOffset, endFeatures);
 
         // reflectance factorization at the suffix-end vertex.
         float3 tailReflectance = r.suffixEndDiffuse + r.suffixEndSpecular;

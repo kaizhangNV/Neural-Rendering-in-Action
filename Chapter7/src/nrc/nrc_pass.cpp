@@ -17,7 +17,7 @@
 
 namespace nrc {
 
-// Sizes must agree with the Slang structs in shaders/nrc_common.h.slang.
+// Sizes must agree with the Slang structs in shaders/nrc/types.slang.
 // See tests/test_feature_pack_sizes.cpp for the matching static_assert.
 static constexpr VkDeviceSize kTrainingRecordBytes = 140;
 static constexpr VkDeviceSize kQueryRecordBytes    = 80;

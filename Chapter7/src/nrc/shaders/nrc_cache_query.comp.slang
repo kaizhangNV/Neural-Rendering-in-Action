@@ -15,21 +15,20 @@
 //   binding 2 : ByteAddressBuffer               g_inferenceWeights
 //   binding 3 : RWStructuredBuffer<float4>      g_nrcContrib
 
-#include "nrc_common.h.slang"
-#include "nrc_features.slang"
-#include "nrc_mlp_rtxns_inference.slang"
+import nrc.types;
+import nrc.network;
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<QueryRecord> g_queries;
+[[vk::binding(0, 0)]] RWStructuredBuffer<nrc::QueryRecord> g_queries;
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint>        g_queryCount;
 [[vk::binding(2, 0)]] ByteAddressBuffer               g_inferenceWeights;
 [[vk::binding(3, 0)]] RWStructuredBuffer<float4>      g_nrcContrib;
 
 struct Pc {
-    // Per-layer byte offsets into g_inferenceWeights. NRC_HIDDEN_LAYERS = 5 so
-    // these are 6-element arrays. Total 12 uints = 48 B, plus the 4 trailing
+    // Per-layer byte offsets into g_inferenceWeights. Five hidden layers plus
+    // the output layer make these 6-element arrays: 12 uints = 48 B, plus four
     // uints = 64 B. Well within the 128 B Vulkan push-constant budget.
-    uint matrixOffset[NRC_HIDDEN_LAYERS + 1];
-    uint biasOffset[NRC_HIDDEN_LAYERS + 1];
+    uint matrixOffset[nrc::kNetworkLayerCount];
+    uint biasOffset[nrc::kNetworkLayerCount];
 
     uint maxQueries;
     uint imageWidth;
@@ -45,12 +44,12 @@ void main(uint3 tid : SV_DispatchThreadID) {
     uint nQueries = g_queryCount[0];
     if (idx >= nQueries || idx >= pc.maxQueries) return;
 
-    QueryRecord q = g_queries[idx];
+    nrc::QueryRecord q = g_queries[idx];
 
     // Real MLP inference via the RTXNS facade.
-    MlpFeatures f = packFromQuery(q);
-    float3 mlpOut = nrcInference(
-        g_inferenceWeights, pc.matrixOffset, pc.biasOffset, f);
+    nrc::NrcVertexFeatures features = q.getFeatures();
+    float3 mlpOut = nrc::infer(
+        g_inferenceWeights, pc.matrixOffset, pc.biasOffset, features);
 
     // reflectance factorization — paper §4.1 multiplies MLP output by
     // (α + β) before using as cache value. The MLP learns normalized

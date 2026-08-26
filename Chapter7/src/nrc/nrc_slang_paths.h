@@ -1,9 +1,9 @@
-// Slang shader include paths, populated at CMake-configure time.
+// Slang module search paths, populated at CMake-configure time.
 //
-// The host's Slang session needs to be able to resolve #include directives
-// like `#include "MLP.slang"` (which lives in RTXNS). Rather than bake those
-// paths into shader sources or environment variables, we expose them through
-// this accessor, generated via configure_file().
+// The host's Slang session needs to resolve imports such as `import MLP;`
+// (whose primary module lives in RTXNS). Rather than bake those paths into
+// shader sources or environment variables, we expose them through this
+// accessor, generated via configure_file().
 
 #pragma once
 

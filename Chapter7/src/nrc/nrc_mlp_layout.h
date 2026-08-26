@@ -25,8 +25,8 @@
 
 namespace nrc {
 
-// Must match nrc_mlp_rtxns.slang constants.
-// B4: input bumped from 14 (raw) to 64 (encoded via nrc_features.slang::nrcEncode).
+// Must match the constants in shaders/nrc/network.slang.
+// The semantic features are encoded to 64 lanes by shaders/nrc/features.slang.
 static constexpr int kNrcInputNeurons  = 64;
 static constexpr int kNrcHiddenNeurons = 64;
 static constexpr int kNrcOutputNeurons = 3;

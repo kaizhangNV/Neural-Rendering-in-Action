@@ -8,6 +8,18 @@ add_library(nrc STATIC
     nrc_mlp_layout.cpp
 )
 
+set(NRC_SLANG_LIBRARY_FILES
+    shaders/nrc/types.slang
+    shaders/nrc/features.slang
+    shaders/nrc/estimator.slang
+    shaders/nrc/network.slang
+    shaders/nrc/network/training.slang
+    shaders/nrc_renderer_adapter.h.slang
+)
+set_source_files_properties(${NRC_SLANG_LIBRARY_FILES} PROPERTIES HEADER_FILE_ONLY TRUE)
+target_sources(nrc PRIVATE ${NRC_SLANG_LIBRARY_FILES})
+source_group("Shaders/Modules" FILES ${NRC_SLANG_LIBRARY_FILES})
+
 message(STATUS "Cmake Binary Dir: ${CMAKE_BINARY_DIR}")
 
 target_include_directories(nrc
@@ -26,8 +38,8 @@ target_compile_definitions(nrc PUBLIC VK_NO_PROTOTYPES)
 
 target_compile_features(nrc PUBLIC cxx_std_20)
 
-# Expose Slang shader include paths via a generated .cpp so shaders that
-# #include RTXNS modules can resolve them through the CMake-configured path.
+# Expose Slang module search paths via a generated .cpp so the runtime compiler
+# can resolve NRC and RTXNS imports through the CMake-configured paths.
 set(NRC_SHADER_INCLUDE_DIRS
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
     "${RTXNS_ROOT}/src/NeuralShading_Shaders"
@@ -45,8 +57,8 @@ target_sources(nrc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/nrc_slang_paths.cpp)
 # Tests
 # ---------------------------------------------------------------------------
 
-# Host-side test that NRC record structs match the expected byte sizes
-# (cross-checked against shaders/nrc_common.h.slang in Task 6).
+# Host-side smoke test for the frozen record allocation sizes. Compiled Slang
+# layout compatibility is checked during refactor verification.
 add_executable(nrc_feature_pack_test tests/test_feature_pack_sizes.cpp)
 set_target_properties(nrc_feature_pack_test PROPERTIES FOLDER "Tests/NRC")
 
@@ -55,26 +67,29 @@ add_executable(nrc_pass_compiles_test tests/test_nrc_pass_compiles.cpp)
 target_link_libraries(nrc_pass_compiles_test PRIVATE nrc)
 set_target_properties(nrc_pass_compiles_test PROPERTIES FOLDER "Tests/NRC")
 
-# Slang shader compile test — verifies nrc_mlp_rtxns.slang facade typechecks
-# against the vendored RTXNS Slang modules. Run as:
+# Slang shader compile test — verifies the NRC modules typecheck against the
+# vendored RTXNS modules with the same compiler used for production shaders.
+# Run as:
 #   cmake --build . --target nrc_shader_compile_test
-find_program(SLANGC slangc
-    HINTS $ENV{VULKAN_SDK}/Bin $ENV{VULKAN_SDK}/bin
-    DOC "Slang compiler (usually shipped with Vulkan SDK)"
-)
-if(SLANGC)
-    message(STATUS "Found slangc: ${SLANGC}")
+if(Slang_SLANGC_EXECUTABLE)
+    message(STATUS "NRC shader tests use slangc: ${Slang_SLANGC_EXECUTABLE}")
     add_custom_target(nrc_shader_compile_test
-        COMMAND ${SLANGC}
+        COMMAND ${Slang_SLANGC_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tests/test_mlp_facade.comp.slang
                 -I ${CMAKE_CURRENT_SOURCE_DIR}/shaders
                 -I ${RTXNS_ROOT}/src/NeuralShading_Shaders
-                -target spirv -profile spirv_1_5 -stage compute -entry main
+                -target spirv -profile spirv_1_6
+                -capability spvCooperativeVectorNV+spvCooperativeVectorTrainingNV
+                -restrictive-capability-check
+                -emit-spirv-directly
+                -matrix-layout-row-major
+                -force-glsl-scalar-layout
+                -stage compute -entry main
                 -o ${CMAKE_CURRENT_BINARY_DIR}/test_mlp_facade.spv
-        COMMENT "slangc: compiling nrc_mlp_rtxns.slang facade (Task 8 test)"
+        COMMENT "slangc: compiling NRC Slang modules"
         VERBATIM
     )
     set_target_properties(nrc_shader_compile_test PROPERTIES FOLDER "Tests/NRC")
 else()
-    message(WARNING "slangc not found — shader compile tests will be disabled")
+    message(WARNING "Slang package has no slangc executable — NRC shader compile test disabled")
 endif()

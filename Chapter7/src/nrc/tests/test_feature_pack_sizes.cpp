@@ -1,13 +1,13 @@
 // Host-side sanity check that the C++ mirror of TrainingRecord and
 // QueryRecord matches the Slang struct layout defined in
-// shaders/nrc_common.h.slang. The allocator in nrc_pass.cpp uses hard-coded
+// shaders/nrc/types.slang. The allocator in nrc_pass.cpp uses hard-coded
 // byte sizes; if these static_asserts fire, the Slang struct has drifted
 // and the GPU will read garbage.
 
 #include <cstdint>
 #include <cstdio>
 
-// Must mirror shaders/nrc_common.h.slang::TrainingRecord byte-for-byte.
+// Must mirror shaders/nrc/types.slang::TrainingRecord byte-for-byte.
 // §2: oct -> sph rename; `valid` -> `flags` (same uint).
 struct TrainingRecordCpu {
     float    position[3];
