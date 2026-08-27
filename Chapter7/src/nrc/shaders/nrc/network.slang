@@ -1,82 +1,247 @@
-#language slang 2026
-
-module network;
-
-import nrc.types;
-import nrc.features;
-import MLP;
-import Activation;
-import CooperativeVectorFunctions;
+implementing nrc;
 
 namespace nrc
 {
-    // Keep the configuration in one module so inference and training cannot
-    // silently drift apart. The six offset entries describe five hidden
-    // layers followed by the output layer.
+    // The default Chapter 7 configuration remains shared with the C++ layout
+    // code and push constants, while Network itself is reusable at other
+    // compile-time dimensions.
     public static const int kNetworkInputCount = 64;
     public static const int kNetworkHiddenCount = 64;
     public static const int kNetworkOutputCount = 3;
     public static const int kNetworkHiddenLayerCount = 5;
-    public static const int kNetworkLayerCount = kNetworkHiddenLayerCount + 1;
-    public static const CoopVecMatrixLayout kNetworkMatrixLayout =
+    internal static const CoopVecMatrixLayout kNetworkMatrixLayout =
         CoopVecMatrixLayout::TrainingOptimal;
-    public static const CoopVecComponentType kNetworkComponentType =
+    internal static const CoopVecComponentType kNetworkComponentType =
         CoopVecComponentType::Float16;
 
-    internal CoopVec<float16_t, kNetworkInputCount> toNetworkInput(
-        EncodedNrcFeatures encoded)
+    // Keeps cooperative-vector storage private to the RTXNS facade while
+    // allowing a network to have any compile-time output width.
+    public struct NetworkValues<let N : int>
     {
-        var input = CoopVec<float16_t, kNetworkInputCount>(float16_t(0));
-        [ForceUnroll]
-        for(int lane = 0; lane < kNetworkInputCount; ++lane)
+        internal float lanes[N];
+
+        public float getLane(int index)
         {
-            input[lane] = float16_t(encoded.getLane(lane));
+            return lanes[index];
         }
-        return input;
+
+        [mutating]
+        public void setLane(int index, float value)
+        {
+            lanes[index] = value;
+        }
     }
 
-    internal float3 fromNetworkOutput(
-        CoopVec<float16_t, kNetworkOutputCount> output)
+    public struct Network<
+        let InputCount : int,
+        let HiddenCount : int,
+        let OutputCount : int,
+        let HiddenLayerCount : int>
     {
-        return float3(float(output[0]), float(output[1]), float(output[2]));
+        public static const int LayerCount = HiddenLayerCount + 1;
+
+        private void validateDimensions()
+        {
+            static_assert(InputCount > 0, "Network input count must be positive");
+            static_assert(HiddenCount > 0, "Network hidden count must be positive");
+            static_assert(OutputCount > 0, "Network output count must be positive");
+            static_assert(
+                HiddenLayerCount > 0,
+                "Network requires at least one hidden layer");
+        }
+
+        private CoopVec<float16_t, InputCount> toInput(
+            ScalarEncoding<InputCount> encoded)
+        {
+            var input = CoopVec<float16_t, InputCount>(float16_t(0));
+            [ForceUnroll]
+            for(int lane = 0; lane < InputCount; ++lane)
+            {
+                input[lane] = float16_t(encoded.getLane(lane));
+            }
+            return input;
+        }
+
+        private NetworkValues<OutputCount> fromOutput(
+            CoopVec<float16_t, OutputCount> output)
+        {
+            NetworkValues<OutputCount> result;
+            [ForceUnroll]
+            for(int lane = 0; lane < OutputCount; ++lane)
+            {
+                result.lanes[lane] = float(output[lane]);
+            }
+            return result;
+        }
+
+        private CoopVec<float16_t, OutputCount> toGradient(
+            NetworkValues<OutputCount> upstreamGradient)
+        {
+            var gradient = CoopVec<float16_t, OutputCount>(float16_t(0));
+            [ForceUnroll]
+            for(int lane = 0; lane < OutputCount; ++lane)
+            {
+                gradient[lane] = float16_t(upstreamGradient.getLane(lane));
+            }
+            return gradient;
+        }
+
+        // Keeping activation construction in separate methods avoids the
+        // adjacent-template-constructor parser issue in Slang 2026.5.
+        private rtxns::mlp::ReLUAct<float16_t, HiddenCount> makeRelu()
+        {
+            rtxns::mlp::ReLUAct<float16_t, HiddenCount> activation;
+            return activation;
+        }
+
+        private rtxns::mlp::LinearAct<float16_t, OutputCount> makeLinear()
+        {
+            rtxns::mlp::LinearAct<float16_t, OutputCount> activation =
+                rtxns::mlp::LinearAct<float16_t, OutputCount>(float16_t(1.0));
+            return activation;
+        }
+
+        public NetworkValues<OutputCount> inference(
+            ByteAddressBuffer weights,
+            uint matrixOffset[LayerCount],
+            uint biasOffset[LayerCount],
+            ScalarEncoding<InputCount> encoded)
+        {
+            validateDimensions();
+            var input = toInput(encoded);
+            var mlp = rtxns::mlp::InferenceMLP<
+                float16_t,
+                HiddenLayerCount,
+                InputCount,
+                HiddenCount,
+                OutputCount,
+                kNetworkMatrixLayout,
+                kNetworkComponentType>(weights, matrixOffset, biasOffset);
+            var relu = makeRelu();
+            var linear = makeLinear();
+            return fromOutput(mlp.forward(input, relu, linear));
+        }
+
+        public NetworkValues<OutputCount> forward(
+            ByteAddressBuffer weights,
+            RWByteAddressBuffer derivatives,
+            uint matrixOffset[LayerCount],
+            uint biasOffset[LayerCount],
+            ScalarEncoding<InputCount> encoded)
+        {
+            validateDimensions();
+            var input = toInput(encoded);
+            var mlp = rtxns::mlp::TrainingMLP<
+                float16_t,
+                HiddenLayerCount,
+                InputCount,
+                HiddenCount,
+                OutputCount,
+                kNetworkMatrixLayout,
+                kNetworkComponentType>(
+                    weights, derivatives, matrixOffset, biasOffset);
+            var relu = makeRelu();
+            var linear = makeLinear();
+            return fromOutput(mlp.forward(input, relu, linear));
+        }
+
+        public void backward(
+            ByteAddressBuffer weights,
+            RWByteAddressBuffer derivatives,
+            uint matrixOffset[LayerCount],
+            uint biasOffset[LayerCount],
+            ScalarEncoding<InputCount> encoded,
+            NetworkValues<OutputCount> upstreamGradient)
+        {
+            validateDimensions();
+            var input = toInput(encoded);
+            var mlp = rtxns::mlp::TrainingMLP<
+                float16_t,
+                HiddenLayerCount,
+                InputCount,
+                HiddenCount,
+                OutputCount,
+                kNetworkMatrixLayout,
+                kNetworkComponentType>(
+                    weights, derivatives, matrixOffset, biasOffset);
+            var relu = makeRelu();
+            var linear = makeLinear();
+            var gradient = toGradient(upstreamGradient);
+
+            // RTXNS implements this reverse pass with Slang autodiff and the
+            // cooperative-vector custom derivatives imported by nrc.slang.
+            mlp.backward(input, relu, linear, gradient);
+        }
     }
 
-    // Keeping each RTXNS activation construction in its own function avoids
-    // the adjacent-template-constructor parser issue in Slang 2026.5.
-    internal rtxns::mlp::ReLUAct<float16_t, kNetworkHiddenCount>
-    makeInferenceRelu()
-    {
-        rtxns::mlp::ReLUAct<float16_t, kNetworkHiddenCount> activation;
-        return activation;
-    }
+    public typealias NrcNetwork = Network<
+        kNetworkInputCount,
+        kNetworkHiddenCount,
+        kNetworkOutputCount,
+        kNetworkHiddenLayerCount>;
 
-    internal rtxns::mlp::LinearAct<float16_t, kNetworkOutputCount>
-    makeInferenceLinear()
-    {
-        rtxns::mlp::LinearAct<float16_t, kNetworkOutputCount> activation =
-            rtxns::mlp::LinearAct<float16_t, kNetworkOutputCount>(float16_t(1.0));
-        return activation;
-    }
+    public static const int kNetworkLayerCount = NrcNetwork::LayerCount;
 
-    public float3 infer(
-        ByteAddressBuffer weights,
-        uint matrixOffset[kNetworkLayerCount],
-        uint biasOffset[kNetworkLayerCount],
-        NrcVertexFeatures features)
+    // Semantic convenience methods for the working 64x64x3 Chapter 7 NRC.
+    // The dimension-generic forward/backward implementation remains owned by
+    // Network above; this extension only performs feature/RGB conversion.
+    public extension Network<
+        kNetworkInputCount,
+        kNetworkHiddenCount,
+        kNetworkOutputCount,
+        kNetworkHiddenLayerCount>
     {
-        EncodedNrcFeatures encoded = EncodedNrcFeatures::encode(features);
-        var input = toNetworkInput(encoded);
-        var mlp = rtxns::mlp::InferenceMLP<
-            float16_t,
-            kNetworkHiddenLayerCount,
-            kNetworkInputCount,
-            kNetworkHiddenCount,
-            kNetworkOutputCount,
-            kNetworkMatrixLayout,
-            kNetworkComponentType>(weights, matrixOffset, biasOffset);
-        var relu = makeInferenceRelu();
-        var linear = makeInferenceLinear();
-        var output = mlp.forward(input, relu, linear);
-        return max(fromNetworkOutput(output), float3(0));
+        public float3 inference(
+            ByteAddressBuffer weights,
+            uint matrixOffset[kNetworkLayerCount],
+            uint biasOffset[kNetworkLayerCount],
+            NrcVertexFeatures features)
+        {
+            NrcFeatureEncoder encoder;
+            EncodedNrcFeatures encoded = encodeWith(encoder, features);
+            NetworkValues<3> output = this.inference(
+                weights, matrixOffset, biasOffset, encoded);
+            return max(
+                float3(output.getLane(0), output.getLane(1), output.getLane(2)),
+                float3(0));
+        }
+
+        public float3 forward(
+            ByteAddressBuffer weights,
+            RWByteAddressBuffer derivatives,
+            uint matrixOffset[kNetworkLayerCount],
+            uint biasOffset[kNetworkLayerCount],
+            NrcVertexFeatures features)
+        {
+            NrcFeatureEncoder encoder;
+            EncodedNrcFeatures encoded = encodeWith(encoder, features);
+            NetworkValues<3> output = this.forward(
+                weights, derivatives, matrixOffset, biasOffset, encoded);
+            return float3(
+                output.getLane(0), output.getLane(1), output.getLane(2));
+        }
+
+        public void backward(
+            ByteAddressBuffer weights,
+            RWByteAddressBuffer derivatives,
+            uint matrixOffset[kNetworkLayerCount],
+            uint biasOffset[kNetworkLayerCount],
+            NrcVertexFeatures features,
+            float3 upstreamGradient)
+        {
+            NrcFeatureEncoder encoder;
+            EncodedNrcFeatures encoded = encodeWith(encoder, features);
+            NetworkValues<3> gradient;
+            gradient.setLane(0, upstreamGradient.x);
+            gradient.setLane(1, upstreamGradient.y);
+            gradient.setLane(2, upstreamGradient.z);
+            this.backward(
+                weights,
+                derivatives,
+                matrixOffset,
+                biasOffset,
+                encoded,
+                gradient);
+        }
     }
 }

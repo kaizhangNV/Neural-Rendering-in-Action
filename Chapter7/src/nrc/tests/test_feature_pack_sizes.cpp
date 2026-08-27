@@ -1,13 +1,11 @@
-// Host-side sanity check that the C++ mirror of TrainingRecord and
-// QueryRecord matches the Slang struct layout defined in
-// shaders/nrc/types.slang. The allocator in nrc_pass.cpp uses hard-coded
-// byte sizes; if these static_asserts fire, the Slang struct has drifted
-// and the GPU will read garbage.
+// Host-side sanity check for the record allocation sizes used by nrc_pass.cpp.
+// Compiled Slang reflection/SPIR-V validation is required separately because
+// these C++ sizeof assertions cannot detect shader-only layout drift.
 
 #include <cstdint>
 #include <cstdio>
 
-// Must mirror shaders/nrc/types.slang::TrainingRecord byte-for-byte.
+// Must mirror the scalar leaf layout of nrc/records.slang::TrainingRecord.
 // §2: oct -> sph rename; `valid` -> `flags` (same uint).
 struct TrainingRecordCpu {
     float    position[3];

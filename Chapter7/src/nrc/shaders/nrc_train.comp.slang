@@ -8,7 +8,7 @@
 //     So we provide the gradient w.r.t. the MLP's *output* (pred), and
 //     autodiff cascades the chain rule through the linear output, ReLUs,
 //     and LinearOps.
-//  3. Call nrc::trainBackward(upstreamGradient = dL/d(pred)) to atomically
+//  3. Call Network::backward(upstreamGradient = dL/d(pred)) to atomically
 //     accumulate derivatives into g_gradients.
 //
 // Descriptor set 0:
@@ -18,9 +18,7 @@
 //   binding 3 : ByteAddressBuffer                  g_primaryWeights
 //   binding 4 : RWByteAddressBuffer                g_gradients
 
-import nrc.types;
-import nrc.network;
-import nrc.network.training;
+import nrc;
 
 [[vk::binding(0, 0)]] RWStructuredBuffer<nrc::TrainingRecord> g_trainingRecords;
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint>           g_trainingCount;
@@ -71,10 +69,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
     if (target4.w == 0.0) return;  // record had no valid target
 
     nrc::TrainingSample sample = nrc::makeTrainingSample(
-        r.getStartFeatures(), target4.xyz);
+        r.getFeatures(), target4.xyz);
 
     // Forward pass with primary weights.
-    float3 pred = nrc::trainForward(
+    nrc::NrcNetwork network;
+    float3 pred = network.forward(
         g_primaryWeights, g_gradients,
         pc.matrixOffset, pc.biasOffset, sample.features);
 
@@ -101,7 +100,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     // Clamp gradient to prevent divergence.
     dLdPred = clamp(dLdPred, -1e3, 1e3);
 
-    nrc::trainBackward(
+    network.backward(
         g_primaryWeights, g_gradients,
         pc.matrixOffset, pc.biasOffset, sample.features, dLdPred);
 }

@@ -4,11 +4,7 @@
 //
 // Build target: nrc_shader_compile_test in src/nrc/CMakeLists.txt.
 
-import nrc.types;
-import nrc.features;
-import nrc.estimator;
-import nrc.network;
-import nrc.network.training;
+import nrc;
 
 [[vk::binding(0, 0)]] ByteAddressBuffer   g_weights;
 [[vk::binding(1, 0)]] RWByteAddressBuffer g_derivatives;
@@ -39,29 +35,82 @@ void main(uint3 tid : SV_DispatchThreadID) {
         pending, features, float3(1.0), false, false);
     float spread = nrc::spreadContribution(1.0, 0.5, 0.75);
 
+    // Every encoder implementation is used through the same generic API.
+    nrc::FrequencyEncoder<12> frequencyEncoder;
+    nrc::ScalarEncoding<12> frequency = nrc::encodeWith(
+        frequencyEncoder, features.position.x);
+    nrc::OneBlobEncoder<4> oneBlobEncoder;
+    nrc::ScalarEncoding<4> oneBlob = nrc::encodeWith(
+        oneBlobEncoder, features.roughness);
+
+    nrc::NrcNetwork network;
+
     // Inference path
-    float3 radiance = nrc::infer(
+    float3 radiance = network.inference(
         g_weights, pc.matrixOffset, pc.biasOffset, query.getFeatures());
 
     // Training forward path
-    float3 forwardOutput = nrc::trainForward(
+    float3 forwardOutput = network.forward(
         g_weights,
         g_derivatives,
         pc.matrixOffset,
         pc.biasOffset,
-        record.getStartFeatures());
+        record.getFeatures());
 
     // Synthesize an upstream gradient and backprop it.
-    nrc::trainBackward(
+    network.backward(
         g_weights,
         g_derivatives,
         pc.matrixOffset,
         pc.biasOffset,
-        record.getStartFeatures(),
+        record.getFeatures(),
         float3(0.01));
+
+    // Instantiate a non-default, five-output configuration so this test also
+    // exercises the dimension-generic API beyond the Chapter 7 alias.
+    nrc::ScalarEncoding<4> alternateInput;
+    nrc::NetworkValues<5> alternateGradient;
+    [ForceUnroll]
+    for(int lane = 0; lane < 4; ++lane)
+    {
+        alternateInput.setLane(lane, float(lane) * 0.1);
+    }
+    [ForceUnroll]
+    for(int lane = 0; lane < 5; ++lane)
+    {
+        alternateGradient.setLane(lane, 0.01);
+    }
+    uint alternateMatrixOffset[2];
+    uint alternateBiasOffset[2];
+    alternateMatrixOffset[0] = 0u;
+    alternateMatrixOffset[1] = 0u;
+    alternateBiasOffset[0] = 0u;
+    alternateBiasOffset[1] = 0u;
+    nrc::Network<4, 8, 5, 1> alternateNetwork;
+    nrc::NetworkValues<5> alternateOutput = alternateNetwork.inference(
+        g_weights,
+        alternateMatrixOffset,
+        alternateBiasOffset,
+        alternateInput);
+    alternateNetwork.forward(
+        g_weights,
+        g_derivatives,
+        alternateMatrixOffset,
+        alternateBiasOffset,
+        alternateInput);
+    alternateNetwork.backward(
+        g_weights,
+        g_derivatives,
+        alternateMatrixOffset,
+        alternateBiasOffset,
+        alternateInput,
+        alternateGradient);
 
     // Sink module results so they are not dead-code-eliminated.
     g_image.Store<float3>(
         tid.x * 12,
-        radiance + forwardOutput * 0.001 + spread * 0.0001);
+        radiance + forwardOutput * 0.001 + spread * 0.0001
+            + frequency.getLane(0) * 0.00001
+            + oneBlob.getLane(0) * 0.000001
+            + alternateOutput.getLane(4) * 0.0000001);
 }

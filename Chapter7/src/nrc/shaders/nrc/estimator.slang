@@ -1,8 +1,4 @@
-#language slang 2026
-
-module estimator;
-
-import nrc.types;
+implementing nrc;
 
 namespace nrc
 {
@@ -62,16 +58,11 @@ namespace nrc
         float3 pathThroughput)
     {
         QueryRecord record;
-        record.position = features.position;
-        record.viewDirSph = features.viewDirSph;
-        record.normalSph = features.normalSph;
-        record.roughness = features.roughness;
-        record.diffuseAlbedo = features.diffuseAlbedo;
-        record.specularAlbedo = features.specularAlbedo;
-        record.pixelIdx = pixelIndex;
-        record.pathThroughput = pathThroughput;
-        record._pad0 = 0.0;
-        record._pad1 = 0.0;
+        record.features = features;
+        record.payload.pixelIdx = pixelIndex;
+        record.payload.pathThroughput = pathThroughput;
+        record.payload._pad0 = 0.0;
+        record.payload._pad1 = 0.0;
         return record;
     }
 
@@ -96,22 +87,12 @@ namespace nrc
         bool suffixTerminated)
     {
         TrainingRecord record;
-        record.position = pending.features.position;
-        record.viewDirSph = pending.features.viewDirSph;
-        record.normalSph = pending.features.normalSph;
-        record.roughness = pending.features.roughness;
-        record.diffuseAlbedo = pending.features.diffuseAlbedo;
-        record.specularAlbedo = pending.features.specularAlbedo;
-        record.suffixDirect = pending.suffixDirect;
-        record.suffixThroughput = suffixEndThroughputEye
+        record.features = pending.features;
+        record.payload.suffixDirect = pending.suffixDirect;
+        record.payload.suffixThroughput = suffixEndThroughputEye
             / max(pending.startThroughputEye, float3(1e-6));
-        record.suffixEndPosition = suffixEndFeatures.position;
-        record.suffixEndViewDirSph = suffixEndFeatures.viewDirSph;
-        record.suffixEndNormalSph = suffixEndFeatures.normalSph;
-        record.suffixEndRoughness = suffixEndFeatures.roughness;
-        record.suffixEndDiffuse = suffixEndFeatures.diffuseAlbedo;
-        record.suffixEndSpecular = suffixEndFeatures.specularAlbedo;
-        record.flags = kTrainingRecordValid
+        record.payload.suffixEndFeatures = suffixEndFeatures;
+        record.payload.flags = kTrainingRecordValid
             | (isUnbiasedRr ? kTrainingRecordUnbiasedRr : 0u)
             | ((pending.vertexIndex & kTrainingRecordVertexIndexMask)
                 << kTrainingRecordVertexIndexShift)

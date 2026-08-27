@@ -1,8 +1,9 @@
 // Cache-query compute pass.
 //
 // Reads each QueryRecord emitted by the ray-gen shader and writes a "cache
-// contribution" into g_nrcContrib at record.pixelIdx. The contribution is
-// consumed by the compose pass in the same frame after ray tracing.
+// contribution" into g_nrcContrib at record.payload.pixelIdx. The
+// contribution is consumed by the compose pass in the same frame after ray
+// tracing.
 //
 // Each query is evaluated with the current NRC MLP through the RTXNS-backed
 // inference facade. The network predicts normalized reflected radiance; this
@@ -15,8 +16,7 @@
 //   binding 2 : ByteAddressBuffer               g_inferenceWeights
 //   binding 3 : RWStructuredBuffer<float4>      g_nrcContrib
 
-import nrc.types;
-import nrc.network;
+import nrc;
 
 [[vk::binding(0, 0)]] RWStructuredBuffer<nrc::QueryRecord> g_queries;
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint>        g_queryCount;
@@ -48,22 +48,24 @@ void main(uint3 tid : SV_DispatchThreadID) {
 
     // Real MLP inference via the RTXNS facade.
     nrc::NrcVertexFeatures features = q.getFeatures();
-    float3 mlpOut = nrc::infer(
+    nrc::NrcNetwork network;
+    float3 mlpOut = network.inference(
         g_inferenceWeights, pc.matrixOffset, pc.biasOffset, features);
 
     // reflectance factorization — paper §4.1 multiplies MLP output by
     // (α + β) before using as cache value. The MLP learns normalized
     // reflected radiance; scaling by (diffuseAlbedo + specularAlbedo) brings
     // it back to physical HDR magnitude.
-    float3 reflectance = q.diffuseAlbedo + q.specularAlbedo;
+    float3 reflectance = q.features.diffuseAlbedo
+        + q.features.specularAlbedo;
     float3 cacheRadiance = mlpOut * reflectance;
 
-    float3 contribution  = cacheRadiance * q.pathThroughput;
+    float3 contribution = cacheRadiance * q.payload.pathThroughput;
 
     // Clamp firefly.
     contribution = clamp(contribution, 0.0, 20.0);
 
-    uint pixelIdx = q.pixelIdx;
+    uint pixelIdx = q.payload.pixelIdx;
     if (pixelIdx < pc.imageWidth * pc.imageHeight)
         g_nrcContrib[pixelIdx] = float4(contribution, 1.0);
 }

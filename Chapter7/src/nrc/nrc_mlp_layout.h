@@ -25,8 +25,8 @@
 
 namespace nrc {
 
-// Must match the constants in shaders/nrc/network.slang.
-// The semantic features are encoded to 64 lanes by shaders/nrc/features.slang.
+// Must match the default Network specialization in shaders/nrc/network.slang.
+// NrcFeatureEncoder produces its 64 inputs in shaders/nrc/features.slang.
 static constexpr int kNrcInputNeurons  = 64;
 static constexpr int kNrcHiddenNeurons = 64;
 static constexpr int kNrcOutputNeurons = 3;

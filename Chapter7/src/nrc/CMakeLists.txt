@@ -9,11 +9,12 @@ add_library(nrc STATIC
 )
 
 set(NRC_SLANG_LIBRARY_FILES
-    shaders/nrc/types.slang
+    shaders/nrc.slang
+    shaders/nrc/records.slang
+    shaders/nrc/encoders.slang
     shaders/nrc/features.slang
     shaders/nrc/estimator.slang
     shaders/nrc/network.slang
-    shaders/nrc/network/training.slang
     shaders/nrc_renderer_adapter.h.slang
 )
 set_source_files_properties(${NRC_SLANG_LIBRARY_FILES} PROPERTIES HEADER_FILE_ONLY TRUE)
@@ -67,8 +68,8 @@ add_executable(nrc_pass_compiles_test tests/test_nrc_pass_compiles.cpp)
 target_link_libraries(nrc_pass_compiles_test PRIVATE nrc)
 set_target_properties(nrc_pass_compiles_test PROPERTIES FOLDER "Tests/NRC")
 
-# Slang shader compile test — verifies the NRC modules typecheck against the
-# vendored RTXNS modules with the same compiler used for production shaders.
+# Slang shader compile test — verifies that the multi-file nrc module
+# typechecks against RTXNS with the same compiler used by production shaders.
 # Run as:
 #   cmake --build . --target nrc_shader_compile_test
 if(Slang_SLANGC_EXECUTABLE)
@@ -86,7 +87,7 @@ if(Slang_SLANGC_EXECUTABLE)
                 -force-glsl-scalar-layout
                 -stage compute -entry main
                 -o ${CMAKE_CURRENT_BINARY_DIR}/test_mlp_facade.spv
-        COMMENT "slangc: compiling NRC Slang modules"
+        COMMENT "slangc: compiling the NRC Slang module"
         VERBATIM
     )
     set_target_properties(nrc_shader_compile_test PROPERTIES FOLDER "Tests/NRC")

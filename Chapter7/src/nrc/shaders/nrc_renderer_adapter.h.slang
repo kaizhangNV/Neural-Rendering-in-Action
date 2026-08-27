@@ -8,9 +8,7 @@
 #ifndef NRC_RENDERER_ADAPTER_H_SLANG
 #define NRC_RENDERER_ADAPTER_H_SLANG
 
-import nrc.types;
-import nrc.features;
-import nrc.estimator;
+import nrc;
 
 // Descriptor set 3 is a frozen host ABI (see nrc_pass.cpp).
 [[vk::binding(0, 3)]] RWStructuredBuffer<nrc::TrainingRecord> g_trainingRecords;

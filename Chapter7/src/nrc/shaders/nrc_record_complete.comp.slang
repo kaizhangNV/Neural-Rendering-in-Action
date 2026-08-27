@@ -24,8 +24,7 @@
 //   binding 2 : ByteAddressBuffer                  g_inferenceWeights
 //   binding 3 : RWStructuredBuffer<float4>         g_trainingTargets  (float3 + pad)
 
-import nrc.types;
-import nrc.network;
+import nrc;
 
 [[vk::binding(0, 0)]] RWStructuredBuffer<nrc::TrainingRecord> g_trainingRecords;
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint>           g_trainingCount;
@@ -74,7 +73,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     if (isUnbiasedRR || suffixTerminated) {
         // Unbiased: full path-traced radiance past v_i already lives in
         // suffixDirect. No MLP tail query — this is the whole point.
-        target = r.suffixDirect;
+        target = r.payload.suffixDirect;
     } else {
         // add MLP-tail self-reference term at v_last.
         // End-of-suffix features at v_last. For single-record paths (stack
@@ -82,24 +81,28 @@ void main(uint3 tid : SV_DispatchThreadID) {
         // tail then evaluates at v_i itself and contributes only a weak
         // self-reference term — acceptable.
         nrc::NrcVertexFeatures endFeatures = r.getEndFeatures();
-        float3 mlpTailOut = nrc::infer(
+        nrc::NrcNetwork network;
+        float3 mlpTailOut = network.inference(
             g_inferenceWeights, pc.matrixOffset, pc.biasOffset, endFeatures);
 
         // reflectance factorization at the suffix-end vertex.
-        float3 tailReflectance = r.suffixEndDiffuse + r.suffixEndSpecular;
+        float3 tailReflectance = endFeatures.diffuseAlbedo
+            + endFeatures.specularAlbedo;
         float3 tail = mlpTailOut * tailReflectance;
 
         // §2: suffixDirect = Σ_{j > i} T_{i->j} · direct(v_j), and
         // suffixThroughput = T_{i -> last}. Target is the sum of those plus the
         // MLP-evaluated tail beyond v_last, all relative to this record's own v_i.
-        target = r.suffixDirect + r.suffixThroughput * tail;
+        target = r.payload.suffixDirect
+            + r.payload.suffixThroughput * tail;
     }
 
     // The MLP learns Ls NORMALIZED by v_i's reflectance, so when we
     // reconstruct "the target the MLP should predict at v_i features," we
     // divide by (alpha_{v_i} + beta_{v_i}). The training shader then
     // compares MLP output directly to this normalized target.
-    float3 viReflectance = r.diffuseAlbedo + r.specularAlbedo;
+    float3 viReflectance = r.features.diffuseAlbedo
+        + r.features.specularAlbedo;
     target = target / max(viReflectance, float3(1e-3));
 
     // Firefly clamp in NORMALIZED space (after dividing by reflectance).
