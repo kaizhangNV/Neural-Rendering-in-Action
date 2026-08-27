@@ -76,7 +76,7 @@ public:
 
     // Descriptor set 3 contract with the ray-gen shader. Host binds this set
     // at index 3 before vkCmdTraceRaysKHR; the Slang patch in
-    // shaders/nrc_patch_pathtrace.slang declares matching [[vk::binding(N,3)]].
+    // shaders/nrc_renderer_adapter.h.slang declares matching [[vk::binding(N,3)]].
     //
     // Bindings:
     //   0 : RWStructuredBuffer<TrainingRecord>  g_trainingRecords

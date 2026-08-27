@@ -55,7 +55,7 @@ static bool doDebug = false;
 #include "nvshaders/wireframe.h.slang"
 #endif
 
-#include "nrc_patch_pathtrace.slang"
+#include "nrc_renderer_adapter.h.slang"
 
 
 // clang-format off
@@ -990,17 +990,12 @@ SampleResult pathTrace(IRaytracer raytracer,
   bool   nrcScreenPrefixValid = false;
   float3 nrcScreenPrefixRadiance = float3(0);
 
-  bool nrcIsTraining = nrcOnFlag && nrcIsTrainingRayI(nrcPixelIdx, uint(pushConst.frameCount), pushConst.nrcTrainingRayThreshold);
-  bool nrcIsUnbiased = nrcIsTraining && nrcIsUnbiasedRRPath(nrcPixelIdx, uint(pushConst.frameCount));
+  bool nrcIsTraining = nrcOnFlag && nrc::isTrainingRay(nrcPixelIdx, uint(pushConst.frameCount), pushConst.nrcTrainingRayThreshold);
+  bool nrcIsUnbiased = nrcIsTraining && nrc::isUnbiasedRrPath(nrcPixelIdx, uint(pushConst.frameCount));
 
-  NrcPendingRecord nrcStack[kNrcMaxStack];
+  nrc::PendingTrainingRecord nrcStack[nrc::kMaxPendingTrainingRecords];
   int    nrcStackSize        = 0;
-  float3 nrcLastPos          = float3(0);
-  float2 nrcLastViewSph      = float2(0);
-  float2 nrcLastNormSph      = float2(0);
-  float  nrcLastRoughness    = 0.0;
-  float3 nrcLastDiffuse      = float3(0);
-  float3 nrcLastSpecular     = float3(0);
+  nrc::NrcVertexFeatures nrcLastFeatures = {};
   float3 nrcLastThroughputEye = float3(1);
   bool   nrcSuffixTerminated = false;
 
@@ -1348,53 +1343,38 @@ SampleResult pathTrace(IRaytracer raytracer,
               float3 seg = hit.pos - nrcPrevVertexPos;
               float  d   = length(seg);
               float  p   = lastSamplePdf;
-              nrcSpreadSqrtSum += nrcSpreadContribution(d, p, cosThetaHere);
+              nrcSpreadSqrtSum += nrc::spreadContribution(d, p, cosThetaHere);
               nrcPrevVertexPos = hit.pos;
             }
           }
 
           if(nrcOnFlag && nrcIsTraining && !isSpecular && !isTransmission)
           {
-            float3 v_pos  = hit.pos;
-            float2 v_vsph = sphEncode(sampleData.k2);
-            float2 v_nsph = sphEncode(pbrMat.N);
-            float  v_r    = pbrMat.roughness.x;
             float3 v_d;
             float3 v_s;
             nrcMaterialReflectance(pbrMat, v_d, v_s);
+            nrc::NrcVertexFeatures vertexFeatures = nrc::makeVertexFeatures(
+                hit.pos, sampleData.k2, pbrMat.N, pbrMat.roughness.x, v_d, v_s);
 
-            bool shouldStoreTrainingVertex = nrcCacheDebugView || nrcSpreadExceeds(nrcSpreadSqrtSum, nrcA0);
+            bool shouldStoreTrainingVertex = nrcCacheDebugView || nrc::spreadExceeds(nrcSpreadSqrtSum, nrcA0);
             if(shouldStoreTrainingVertex)
             {
-              NrcPendingRecord e;
-              e.position           = v_pos;
-              e.viewDirSph         = v_vsph;
-              e.normalSph          = v_nsph;
-              e.roughness          = v_r;
-              e.diffuseAlbedo      = v_d;
-              e.specularAlbedo     = v_s;
-              e.suffixDirect       = float3(0);
-              e.startThroughputEye = nrcThroughputAfterScatter;
-              e.vertexIndex        = uint(nrcStackSize);
-              if(nrcStackSize < kNrcMaxStack)
+              nrc::PendingTrainingRecord pending = nrc::makePendingTrainingRecord(
+                  vertexFeatures, nrcThroughputAfterScatter, uint(nrcStackSize));
+              if(nrcStackSize < nrc::kMaxPendingTrainingRecords)
               {
-                nrcStack[nrcStackSize] = e;
+                nrcStack[nrcStackSize] = pending;
                 nrcStackSize++;
               }
             }
 
-            nrcLastPos           = v_pos;
-            nrcLastViewSph       = v_vsph;
-            nrcLastNormSph       = v_nsph;
-            nrcLastRoughness     = v_r;
-            nrcLastDiffuse       = v_d;
-            nrcLastSpecular      = v_s;
+            nrcLastFeatures      = vertexFeatures;
             nrcLastThroughputEye = nrcThroughputAfterScatter;
           }
 
           if(nrcOnFlag && !nrcEmittedQuery && !isSpecular && !isTransmission)
           {
-            bool nrcShouldQuery = nrcCacheDebugView || nrcSpreadExceeds(nrcSpreadSqrtSum, nrcA0);
+            bool nrcShouldQuery = nrcCacheDebugView || nrc::spreadExceeds(nrcSpreadSqrtSum, nrcA0);
             if(nrcShouldQuery)
             {
               float3 nrcPrefixRadiance = radiance;
@@ -1418,12 +1398,14 @@ SampleResult pathTrace(IRaytracer raytracer,
               float3 nrcDiffuseReflectance;
               float3 nrcSpecularReflectance;
               nrcMaterialReflectance(pbrMat, nrcDiffuseReflectance, nrcSpecularReflectance);
-              nrcEmitQuery(hit.pos,
-                           sampleData.k2,
-                           pbrMat.N,
-                           pbrMat.roughness.x,
-                           nrcDiffuseReflectance,
-                           nrcSpecularReflectance,
+              nrc::NrcVertexFeatures queryFeatures = nrc::makeVertexFeatures(
+                  hit.pos,
+                  sampleData.k2,
+                  pbrMat.N,
+                  pbrMat.roughness.x,
+                  nrcDiffuseReflectance,
+                  nrcSpecularReflectance);
+              nrcEmitQuery(queryFeatures,
                            nrcPixelIdx,
                            nrcThroughputAfterScatter,
                            pushConst.nrcQueryCapacity);
@@ -1516,12 +1498,7 @@ SampleResult pathTrace(IRaytracer raytracer,
   {
     nrcEmitTrainingStack(nrcStack,
                          nrcStackSize,
-                         nrcLastPos,
-                         nrcLastViewSph,
-                         nrcLastNormSph,
-                         nrcLastRoughness,
-                         nrcLastDiffuse,
-                         nrcLastSpecular,
+                         nrcLastFeatures,
                          nrcLastThroughputEye,
                          /* isUnbiasedRR = */ nrcIsUnbiased,
                          /* suffixTerminated = */ nrcSuffixTerminated,

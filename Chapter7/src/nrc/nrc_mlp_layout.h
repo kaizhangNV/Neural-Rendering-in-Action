@@ -25,8 +25,8 @@
 
 namespace nrc {
 
-// Must match nrc_mlp_rtxns.slang constants.
-// B4: input bumped from 14 (raw) to 64 (encoded via nrc_features.slang::nrcEncode).
+// Must match the default Network specialization in shaders/nrc/network.slang.
+// NrcFeatureEncoder produces its 64 inputs in shaders/nrc/features.slang.
 static constexpr int kNrcInputNeurons  = 64;
 static constexpr int kNrcHiddenNeurons = 64;
 static constexpr int kNrcOutputNeurons = 3;
